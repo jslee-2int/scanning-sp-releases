@@ -3,7 +3,11 @@
 카메라 실시간 영상과 원 측정 도구, Thorlabs uMC3 스테이지 제어를 합친 Windows 프로그램의 **설치 파일 배포 저장소**입니다.
 (소스 코드는 비공개입니다.)
 
-![Main window](docs/main.png)
+| Live camera (demo image) | Spectrum and background (demo data) | Mapping heatmap (demo data) |
+|---|---|---|
+| ![Live camera view](docs/main.png) | ![Spectrum and background subtraction](docs/spectrum.png) | ![Mapping heatmap and intensity scale](docs/mapping.png) |
+
+Screenshots use synthetic demo data. No device or license screens are included.
 
 ## 다운로드
 **[최신 버전 받기 → Releases](../../releases/latest)** 에서 `ScanningSP-Setup-<버전>.exe`를 받아 실행하세요.

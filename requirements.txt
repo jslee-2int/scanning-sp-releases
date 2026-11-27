@@ -1,0 +1,8 @@
+PySide6>=6.8
+numpy>=2.0
+opencv-python-headless>=4.10
+pyqtgraph>=0.13
+# Wasatch spectrometer driver: install with --no-deps (its declared deps pull in IDS/Ocean/BLE
+# SDKs it doesn't need here):  pip install --no-deps wasatch==2.5.1
+pyusb>=1.2
+crcmod>=1.7

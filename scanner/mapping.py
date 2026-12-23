@@ -69,6 +69,7 @@ class MapPlan:
     # repeatability, so negative-direction moves can overshoot and approach from +.
     overshoot_um: float = 10.0
     unit_per_um: float = 1 / UM_PER_MM  # stage units per µm (mm stage: 0.001)
+    z_direction: int = 0  # -1 or +1 for new scans, 0 for saved symmetric plans
 
     @staticmethod
     def offsets(rng: float, step: float) -> np.ndarray:
@@ -90,7 +91,11 @@ class MapPlan:
     def zs(self) -> np.ndarray:
         if not self.z_enabled or self.origin_z is None:
             return np.zeros(1)
-        return self.offsets(self.range_z_um, self.step_z_um)
+        offsets = self.offsets(self.range_z_um, self.step_z_um)
+        if self.z_direction:
+            offsets = offsets[len(offsets) // 2:]
+            offsets[1:] *= self.z_direction
+        return offsets
 
     @property
     def shape(self) -> tuple[int, int, int]:

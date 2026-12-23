@@ -86,7 +86,8 @@ m.range_x.setValue(30)
 m.range_y.setValue(30)
 m.step_x.setValue(10)
 m.z_enabled.setChecked(True)
-m.range_z.setValue(10)
+m.z_direction.setCurrentIndex(m.z_direction.findData(1))
+m.range_z.setValue(20)
 m.step_z.setValue(10)
 m.settle.setValue(30)
 m.return_home.setChecked(True)
@@ -106,10 +107,11 @@ def after_first():
     check(result.get("status") == "done", f"finished: {result}")
     nz, ny, nx = data.plan.shape
     check((nz, ny, nx) == (3, 7, 7), f"grid {nz}x{ny}x{nx} == 3x7x7")
+    check(list(data.plan.zs) == [0, 10, 20], "scans only in the selected +Z direction")
     check(np.isfinite(data.values).all(), "every point measured")
     expected = [(iz, iy, ix) for iz, iy, ix, *_ in data.plan.points()]
     check(order == expected, "scan order follows the center-out spiral")
-    check(order[0] == (1, 3, 3), f"starts at center XY/Z grid point {order[0]}")
+    check(order[0] == (0, 3, 3), f"starts at center XY on the starting Z layer {order[0]}")
     # recorded positions equal the targets -> spectra were taken after the stage settled
     err = 0.0
     for iz, z in enumerate(data.plan.zs):
@@ -128,7 +130,7 @@ def after_first():
     folder = data.folder
     files = {p.name for p in folder.iterdir()}
     for name in ("params.json", "map.csv", "spectra.npy", "values.npy", "wavelengths.npy",
-                 "heatmap.png", "map_z0_-10um.csv"):
+                 "heatmap.png", "map_z0_0um.csv"):
         check(name in files, f"saved {name}")
     meta = json.loads((folder / "params.json").read_text(encoding="utf-8"))
     check(meta["status"] == "done" and meta["points_done"] == 147, "params.json status/points")

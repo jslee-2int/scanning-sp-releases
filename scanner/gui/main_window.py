@@ -24,6 +24,7 @@ from scanner import APP_NAME, __version__, updater
 from scanner.gui import icons, theme
 from scanner.gui.camera_panel import CameraPanel
 from scanner.gui.image_view import (TOOL_CIRCLE_3PT, TOOL_CIRCLE_DRAG, TOOL_SELECT, ImageView)
+from scanner.gui.gap_panel import GapPanel, GapView
 from scanner.gui.mapping_panel import (MappingPanel, MappingResultViewer, MappingView,
                                        SpectrumFileViewer)
 from scanner.gui.spectrum_panel import SpectrumPanel
@@ -37,7 +38,7 @@ CAPTURE_DIR = (Path.home() / "Documents" / "ScanningSP" / "captures" if getattr(
 ICON_PATH = Path(__file__).resolve().parent / "assets" / "app.ico"
 # bump to discard saved layouts after layout changes
 LAYOUT_KEY = "workbench_v1"
-VIEW_CAMERA, VIEW_SPECTRUM, VIEW_MAPPING = 0, 1, 2
+VIEW_CAMERA, VIEW_SPECTRUM, VIEW_MAPPING, VIEW_GAP = 0, 1, 2, 3
 OUTPUT_LINES = 2000
 # default workbench sizes in px (tuned on a maximized 1920x1080 window)
 DEFAULT_SIDE_BAR, DEFAULT_STAGE, DEFAULT_PANEL = 280, 371, 198
@@ -193,12 +194,15 @@ class MainWindow(QMainWindow):
         self.scan_page = QWidget()
         self.scan_page.setObjectName("editorPage")
         theme.spaced(QVBoxLayout(self.scan_page)).addWidget(self.spectrum_panel.plot_card)
-        self.map_view = MappingView()
+        self.map_view = MappingView(show_live=True)
         self.map_view.setObjectName("editorPage")
         self.mapping = MappingPanel(self.stage_panel, self.spectrum_panel, self.map_view,
                                     CAPTURE_DIR, parent=self)
         self.mapping_results = MappingResultViewer(CAPTURE_DIR, parent=self)
         self.spectrum_results = SpectrumFileViewer(parent=self)
+        self.gap_view = GapView()
+        self.gap = GapPanel(self.stage_panel, self.spectrum_panel, self.gap_view, CAPTURE_DIR,
+                            parent=self)
         self.saved_results_tabs = QTabWidget()
         self.saved_results_tabs.addTab(self.mapping_results.view, "Mapping")
         self.saved_results_tabs.addTab(self.spectrum_results.view, "Spectrum")
@@ -210,6 +214,7 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.live, "Live")
         self.tabs.addTab(self.scan_page, "Scanning")
         self.tabs.addTab(self.map_view, "Mapping")
+        self.tabs.addTab(self.gap_view, "Gap")
         self.tabs.addTab(self.saved_results_tabs, "View")
 
         # -- bottom panel: output log ---------------------------------------------------
@@ -249,6 +254,8 @@ class MainWindow(QMainWindow):
             Section("Analysis", self.spectrum_panel.analysis_panel)]))
         self.side_bar.addWidget(SideBarView("Mapping", [
             Section(title, widget) for title, widget in self.mapping.sections]))
+        self.side_bar.addWidget(SideBarView("Gap", [
+            Section(title, widget) for title, widget in self.gap.sections]))
         self.side_bar.addWidget(SideBarView("View", [
             Section("Saved mapping", self.mapping_results.controls),
             Section("Spectrum file", self.spectrum_results.controls)]))
@@ -284,10 +291,12 @@ class MainWindow(QMainWindow):
         self._update_thread: UpdateCheckThread | None = None
 
         self.camera_panel.frame_ready.connect(self.view.set_frame)
-        for panel in (self.camera_panel, self.stage_panel, self.spectrum_panel, self.mapping):
+        for panel in (self.camera_panel, self.stage_panel, self.spectrum_panel, self.mapping,
+                      self.gap):
             panel.message.connect(self.show_message)
         # STOP ALL also ends a running scan, without driving the stage back to the origin
-        self.stage_panel.stop_all_pressed.connect(lambda: self.mapping.stop(emergency=True))
+        self.stage_panel.stop_all_pressed.connect(lambda: (self.mapping.stop(emergency=True),
+                                                          self.gap.stop(emergency=True)))
         self.spectrum_panel.save_requested.connect(self.save_spectrum)
         self.view.mouse_moved.connect(lambda x, y: self.coord_label.setText(f"x={x:.1f}  y={y:.1f} px"))
         self.view.circles_changed.connect(self._update_circle_table)
@@ -326,7 +335,9 @@ class MainWindow(QMainWindow):
             button(icons.activity_spectrum_icon(), "Spectrometer (Ctrl+Shift+2)",
                    lambda: self.activate_view(VIEW_SPECTRUM, toggle=True)),
             button(icons.activity_mapping_icon(), "Mapping (Ctrl+Shift+3)",
-                   lambda: self.activate_view(VIEW_MAPPING, toggle=True))]
+                   lambda: self.activate_view(VIEW_MAPPING, toggle=True)),
+            button(icons.activity_gap_icon(), "Gap (Ctrl+Shift+4)",
+                   lambda: self.activate_view(VIEW_GAP, toggle=True))]
         self.stage_button = button(icons.activity_stage_icon(), "Stage (Ctrl+Alt+B)",
                                    lambda on: self.set_secondary_visible(on))
         lay.addStretch(1)
@@ -368,6 +379,7 @@ class MainWindow(QMainWindow):
                 ("Camera", "Ctrl+Shift+1", lambda: self.activate_view(VIEW_CAMERA)),
                 ("Spectrometer", "Ctrl+Shift+2", lambda: self.activate_view(VIEW_SPECTRUM)),
                 ("Mapping", "Ctrl+Shift+3", lambda: self.activate_view(VIEW_MAPPING)),
+                ("Gap", "Ctrl+Shift+4", lambda: self.activate_view(VIEW_GAP)),
                 (None, None, None),
                 ("기본 사이드바 표시/숨기기", "Ctrl+B",
                  lambda: self.set_side_bar_visible(self.side_bar.isHidden())),
@@ -386,7 +398,8 @@ class MainWindow(QMainWindow):
             act.triggered.connect(slot)
             view_icon = {"Camera": icons.activity_camera_icon,
                          "Spectrometer": icons.activity_spectrum_icon,
-                         "Mapping": icons.activity_mapping_icon}.get(text)
+                         "Mapping": icons.activity_mapping_icon,
+                         "Gap": icons.activity_gap_icon}.get(text)
             if view_icon:
                 act.setIcon(view_icon())
 
@@ -686,7 +699,9 @@ class MainWindow(QMainWindow):
     def _confirm_close(self) -> bool:
         if getattr(self, "_confirmed_close", False):
             return True
-        if self.mapping.running:
+        if self.gap.running:
+            text = "Gap 스캔이 진행 중입니다. 스캔을 중지하고 종료할까요?"
+        elif self.mapping.running:
             text = ("매핑 스캔이 진행 중입니다. 스캔을 중지하고 종료할까요?\n"
                     "(지금까지 측정한 데이터는 저장됩니다)")
         else:
@@ -718,6 +733,7 @@ class MainWindow(QMainWindow):
         # Always release every device, even if an earlier panel fails while stopping.
         for name, shutdown in (
                 ("mapping", self.mapping.shutdown),
+                ("gap", self.gap.shutdown),
                 ("camera", self.camera_panel.shutdown),
                 ("spectrometer", self.spectrum_panel.shutdown),
                 ("stage", self.stage_panel.shutdown)):

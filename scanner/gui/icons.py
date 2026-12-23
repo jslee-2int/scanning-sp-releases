@@ -265,6 +265,19 @@ def activity_mapping_icon() -> QIcon:
     return _activity_icon(draw)
 
 
+def activity_gap_icon() -> QIcon:
+    """Fiber (top) over a sample surface (bottom) with the gap between them."""
+    def draw(p, c):
+        p.setPen(_pen(c, 3.5))
+        p.setBrush(Qt.NoBrush)
+        p.drawLine(QPointF(14, 10), QPointF(50, 10))
+        p.drawLine(QPointF(14, 54), QPointF(50, 54))
+        p.drawLine(QPointF(32, 17), QPointF(32, 47))
+        for tip, a, b in (((32, 17), (26, 23), (38, 23)), ((32, 47), (26, 41), (38, 41))):
+            p.drawPolyline(QPolygonF([QPointF(*a), QPointF(*tip), QPointF(*b)]))
+    return _activity_icon(draw)
+
+
 def activity_stage_icon() -> QIcon:
     def draw(p, c):
         p.setPen(_pen(c, 3.5))

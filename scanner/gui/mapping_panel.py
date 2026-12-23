@@ -268,11 +268,10 @@ class SimRig(QObject):
 
 # -- heatmap view ---------------------------------------------------------------------
 class MappingView(QWidget):
-    """Editor tab: live heatmap (+ optional contour lines) of the current Z slice, and the
-    spectrum of the clicked point."""
+    """Heatmap with a selected-point spectrum and an optional live spectrum."""
     goto_requested = Signal(float, float, float)   # x, y, z offsets (µm)
 
-    def __init__(self, parent=None, allow_goto: bool = True):
+    def __init__(self, parent=None, allow_goto: bool = True, show_live: bool = False):
         super().__init__(parent)
         self.allow_goto = allow_goto
         self.data: MapData | SimpleNamespace | None = None
@@ -354,24 +353,10 @@ class MappingView(QWidget):
         self.plot.scene().sigMouseMoved.connect(self._on_hover)
         self.plot.scene().sigMouseClicked.connect(self._on_click)
 
-        # spectrum of the selected point
-        self.spec_plot = pg.PlotWidget(background=theme.CARD)
-        sp = self.spec_plot.getPlotItem()
-        sp.hideButtons()
-        sp.setLabel("bottom", "Wavelength (nm)", **label_style)
-        sp.setLabel("left", "Counts", **label_style)
-        for name in ("bottom", "left"):
-            ax = sp.getAxis(name)
-            ax.setPen(pg.mkPen(theme.BORDER_STRONG))
-            ax.setTextPen(pg.mkPen(theme.MUTED))
-        sp.getAxis("left").setWidth(64)  # room for the axis label next to 5-digit counts
-        sp.showGrid(x=True, y=True, alpha=0.25)
-        self.spec_curve = sp.plot(pen=pg.mkPen(theme.PRIMARY, width=1))
-        self.band = pg.LinearRegionItem(movable=False,
-                                        brush=pg.mkBrush(QColor(248, 81, 73, 50)),
-                                        pen=pg.mkPen(QColor(248, 81, 73, 120)))
-        sp.addItem(self.band)
-        self.sel_label = theme.muted(QLabel("맵에서 점을 클릭하면 그 위치의 스펙트럼을 표시합니다."))
+        self.spec_plot, self.spec_curve, self.band = self._spectrum_plot(label_style)
+        self.sel_hint = "맵에서 점을 클릭하면 그 위치의 스펙트럼을 표시합니다."
+        self.sel_label = theme.muted(QLabel(self.sel_hint))
+        self.sel_label.setWordWrap(True)
         self.goto_btn = icons.set_icon(QPushButton("이 위치로 이동"), "target")
         self.goto_btn.setEnabled(False)
         self.goto_btn.setVisible(self.allow_goto)
@@ -386,10 +371,32 @@ class MappingView(QWidget):
         sl.addLayout(head)
         sl.addWidget(self.spec_plot, 1)
 
+        self.live_curve = None
+        spectra_box = spec_box
+        if show_live:
+            live_plot, self.live_curve, self.live_band = self._spectrum_plot(label_style)
+            self.live_hint = "실시간 스펙트럼 · 측정 대기"
+            self.live_label = theme.muted(QLabel(self.live_hint))
+            self.live_label.setWordWrap(True)
+            live_box = QWidget()
+            live_layout = QVBoxLayout(live_box)
+            live_layout.setContentsMargins(10, 4, 10, 6)
+            live_layout.setSpacing(4)
+            live_layout.addWidget(self.live_label)
+            live_layout.addWidget(live_plot, 1)
+
+            spectra_box = QSplitter(Qt.Horizontal)
+            spectra_box.setLayoutDirection(Qt.LeftToRight)
+            spectra_box.setHandleWidth(1)
+            spectra_box.setChildrenCollapsible(False)
+            spectra_box.addWidget(live_box)
+            spectra_box.addWidget(spec_box)
+            spectra_box.setSizes([1_000, 1_000])
+
         split = QSplitter(Qt.Vertical)
         split.setHandleWidth(1)
         split.addWidget(self.glw)
-        split.addWidget(spec_box)
+        split.addWidget(spectra_box)
         split.setStretchFactor(0, 1)
         split.setSizes([600, 220])
         lay = QVBoxLayout(self)
@@ -399,6 +406,27 @@ class MappingView(QWidget):
         lay.addWidget(split, 1)
         self._sync_level_widgets(True)
         self._restore_options()
+
+    @staticmethod
+    def _spectrum_plot(label_style):
+        plot = pg.PlotWidget(background=theme.CARD)
+        sp = plot.getPlotItem()
+        sp.hideButtons()
+        sp.setLabel("bottom", "Wavelength (nm)", **label_style)
+        sp.setLabel("left", "Counts", **label_style)
+        for name in ("bottom", "left"):
+            ax = sp.getAxis(name)
+            ax.setPen(pg.mkPen(theme.BORDER_STRONG))
+            ax.setTextPen(pg.mkPen(theme.MUTED))
+        sp.getAxis("left").setWidth(64)  # room for the axis label next to 5-digit counts
+        sp.showGrid(x=True, y=True, alpha=0.25)
+        curve = sp.plot(pen=pg.mkPen(theme.PRIMARY, width=1))
+        band = pg.LinearRegionItem(movable=False,
+                                   brush=pg.mkBrush(QColor(248, 81, 73, 50)),
+                                   pen=pg.mkPen(QColor(248, 81, 73, 120)))
+        sp.addItem(band, ignoreBounds=True)
+        band.setVisible(False)
+        return plot, curve, band
 
     # display options survive restarts
     def _option_widgets(self) -> dict:
@@ -445,6 +473,12 @@ class MappingView(QWidget):
         self.sel = None
         self.sel_box.setData([], [])
         self.spec_curve.setData([], [])
+        self.sel_label.setText(self.sel_hint)
+        self.band.setVisible(data is not None)
+        if self.live_curve is not None:
+            self.live_curve.setData([], [])
+            self.live_label.setText(self.live_hint)
+            self.live_band.setVisible(data is not None)
         self.goto_btn.setEnabled(False)
         self.slice_combo.blockSignals(True)
         self.slice_combo.clear()
@@ -452,7 +486,10 @@ class MappingView(QWidget):
             for z in data.plan.zs:
                 self.slice_combo.addItem(f"{z:+g} µm")
             p = data.plan
-            self.band.setRegion((p.wavelength_nm - p.band_nm, p.wavelength_nm + p.band_nm))
+            band_range = (p.wavelength_nm - p.band_nm, p.wavelength_nm + p.band_nm)
+            self.band.setRegion(band_range)
+            if self.live_curve is not None:
+                self.live_band.setRegion(band_range)
         self.slice_combo.blockSignals(False)
         self.slice_combo.setEnabled(data is not None and len(data.plan.zs) > 1)
         self.iz = 0
@@ -472,11 +509,20 @@ class MappingView(QWidget):
         if self.sel:
             self._show_spectrum(*self.sel)
 
-    def point_updated(self, iz: int, iy: int, ix: int) -> None:
+    def point_updated(self, iz: int, iy: int, ix: int, value: float) -> None:
         if iz != self.iz:
             self.show_slice(iz)  # follow the scan into the next Z slice
         if not self._refresh_timer.isActive():
             self._refresh_timer.start()
+
+        if self.live_curve is not None and self.data is not None:
+            p = self.data.plan
+            self.live_curve.setData(self.data.wavelengths, self.data.spectra[iz, iy, ix])
+            self.live_label.setText(
+                f"최근 측정 · X {p.xs[ix]:+g}, Y {p.ys[iy]:+g}, Z {p.zs[iz]:+g} µm"
+                f" · {p.wavelength_nm:g} nm 세기 {value:,.0f}")
+        if iz == self.iz and self.sel == (iy, ix):
+            self._show_spectrum(iy, ix)
 
     def set_marker(self, x: float, y: float) -> None:
         if self.data is None:
@@ -775,7 +821,7 @@ class MappingPanel(QObject):
     SETTINGS = (  # name, default
         ("range_x", 50.0), ("range_y", 50.0), ("step_x", 5.0), ("step_y", 5.0),
         ("wavelength", 870.0), ("band", 2.0), ("metric", 0),
-        ("z_enabled", False), ("range_z", 20.0), ("step_z", 5.0),
+        ("z_enabled", False), ("z_direction", 0), ("range_z", 20.0), ("step_z", 5.0),
         ("settle", 50), ("return", True), ("backlash", True), ("overshoot", 10.0),
         ("simulate", False))
 
@@ -817,6 +863,9 @@ class MappingPanel(QObject):
         self.metric.addItems(["구간 평균", "구간 최대"])
         # z
         self.z_enabled = QCheckBox("Z 단계마다 반복")
+        self.z_direction = QComboBox()
+        self.z_direction.addItem("− 방향", -1)
+        self.z_direction.addItem("+ 방향", 1)
         self.range_z = dspin(0, 5000, 1, " µm", 5)
         self.step_z = dspin(0.1, 500, 2, " µm", 1)
         # run
@@ -847,7 +896,7 @@ class MappingPanel(QObject):
         self._load_settings()
         self.edit_widgets = [self.range_x, self.range_y, self.step_x, self.step_y, self.same_step,
                              self.wavelength, self.band, self.metric,
-                             self.z_enabled, self.range_z, self.step_z, self.settle,
+                             self.z_enabled, self.z_direction, self.range_z, self.step_z, self.settle,
                              self.return_home, self.backlash, self.overshoot, self.simulate]
         for w in self.edit_widgets:
             sig = (w.toggled if isinstance(w, QCheckBox) else
@@ -870,7 +919,8 @@ class MappingPanel(QObject):
                                       (None, self.same_step), (None, self.summary)])),
             ("Signal", self._form([("파장", self.wavelength), ("구간 ±", self.band),
                                    ("값", self.metric)])),
-            ("Z (optional)", self._form([(None, self.z_enabled), ("Z 범위 ±", self.range_z),
+            ("Z (optional)", self._form([(None, self.z_enabled), ("Z 방향", self.z_direction),
+                                         ("Z 이동 거리", self.range_z),
                                          ("Z 스텝", self.step_z)])),
             ("Run", self._run_box()),
         ]
@@ -909,7 +959,8 @@ class MappingPanel(QObject):
         return {"range_x": self.range_x, "range_y": self.range_y, "step_x": self.step_x,
                 "step_y": self.step_y, "wavelength": self.wavelength, "band": self.band,
                 "metric": self.metric, "z_enabled": self.z_enabled,
-                "range_z": self.range_z, "step_z": self.step_z, "settle": self.settle,
+                "z_direction": self.z_direction, "range_z": self.range_z,
+                "step_z": self.step_z, "settle": self.settle,
                 "return": self.return_home, "backlash": self.backlash,
                 "overshoot": self.overshoot, "simulate": self.simulate}
 
@@ -934,7 +985,7 @@ class MappingPanel(QObject):
 
     def _on_edit(self, *_) -> None:
         z = self.z_enabled.isChecked()
-        for w in (self.range_z, self.step_z):
+        for w in (self.z_direction, self.range_z, self.step_z):
             w.setEnabled(z and not self.running)
         self.overshoot.setEnabled(self.backlash.isChecked() and not self.running)
         try:
@@ -946,7 +997,7 @@ class MappingPanel(QObject):
         integ = self._integration_ms()
         text = f"{nx} × {ny}"
         if plan.z_enabled:
-            text += f" × Z {nz}"
+            text += f" × Z {nz} (0 → {plan.zs[-1]:+g} µm)"
         text += f" = {plan.total:,}점 · 약 {_fmt_duration(plan.estimate_s(integ))}"
         text += f"\n(노출 {integ:g} ms 기준)"
         self.summary.setText(text)
@@ -965,6 +1016,7 @@ class MappingPanel(QObject):
             step_x_um=self.step_x.value(), step_y_um=self.step_y.value(),
             z_enabled=self.z_enabled.isChecked() and oz is not None,
             range_z_um=self.range_z.value(), step_z_um=self.step_z.value(),
+            z_direction=self.z_direction.currentData(),
             wavelength_nm=self.wavelength.value(), band_nm=self.band.value(),
             metric="max" if self.metric.currentIndex() == 1 else "mean",
             settle_ms=self.settle.value(),
@@ -981,7 +1033,7 @@ class MappingPanel(QObject):
             w.setEnabled(not on)
         self.step_y.setEnabled(not on and not self.same_step.isChecked())
         z = self.z_enabled.isChecked()
-        for w in (self.range_z, self.step_z):
+        for w in (self.z_direction, self.range_z, self.step_z):
             w.setEnabled(z and not on)
         self.overshoot.setEnabled(self.backlash.isChecked() and not on)
         self.start_btn.setEnabled(not on)
@@ -1064,7 +1116,7 @@ class MappingPanel(QObject):
         origin = f"X {plan.origin_x:.4f}, Y {plan.origin_y:.4f}"
         if plan.z_enabled:
             origin += f", Z {plan.origin_z:.4f}"
-        grid = f"{nx} × {ny}" + (f" × Z {nz} (±{plan.range_z_um:g} µm, 스텝 {plan.step_z_um:g} µm)"
+        grid = f"{nx} × {ny}" + (f" × Z {nz} (0 → {plan.zs[-1]:+g} µm, 스텝 {plan.step_z_um:g} µm)"
                                  if plan.z_enabled else "")
         lines = [f"원점 (현재 위치): {origin} {unit}",
                  f"영역: X ±{plan.range_x_um:g} µm, Y ±{plan.range_y_um:g} µm, "
@@ -1097,7 +1149,7 @@ class MappingPanel(QObject):
         self.view.set_data(self.data)
         self.view.set_marker(0.0, 0.0)
         self.runner = MapRunner(plan, axes, signal, self.data, integ, parent=self)
-        self.runner.point.connect(lambda iz, iy, ix, v: self.view.point_updated(iz, iy, ix))
+        self.runner.point.connect(self.view.point_updated)
         self.runner.moved.connect(lambda x, y, z: self.view.set_marker(x, y))
         self.runner.progress.connect(self._on_progress)
         self.runner.finished.connect(self._on_finished)

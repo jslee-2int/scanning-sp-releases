@@ -9,6 +9,7 @@ after the stage settled is used.
 from __future__ import annotations
 
 import csv
+import dataclasses
 import json
 import os
 import time
@@ -650,6 +651,22 @@ class MappingView(QWidget):
             self.goto_requested.emit(float(p.xs[ix]), float(p.ys[iy]), float(p.zs[self.iz]))
 
 
+def _values_from_spectra(plan: MapPlan, spectra, wavelengths) -> np.ndarray:
+    """Per-point intensity of an unfinished scan. Points not yet measured are all-zero rows
+    of the memory-mapped spectra.npy and stay NaN."""
+    if spectra.ndim != 4 or spectra.shape[:3] != plan.shape:
+        raise ValueError(f"spectra.npy shape {spectra.shape} does not match plan {plan.shape}")
+    idx = mapping.band_indices(np.asarray(wavelengths), plan.wavelength_nm, plan.band_nm)
+    values = np.full(plan.shape, np.nan)
+    for iz in range(plan.shape[0]):
+        block = np.asarray(spectra[iz], dtype=np.float64)           # [y, x, pixel]
+        measured = np.any(block != 0, axis=-1)
+        seg = block[..., idx]
+        v = seg.max(axis=-1) if plan.metric == "max" else seg.mean(axis=-1)
+        values[iz] = np.where(measured, v, np.nan)
+    return values
+
+
 class MappingResultViewer(QObject):
     """Load saved mapping data for viewing without connecting to stage hardware."""
     loaded = Signal()
@@ -689,10 +706,15 @@ class MappingResultViewer(QObject):
             plan_data = meta.get("plan")
             if not isinstance(plan_data, dict):
                 raise ValueError("params.json does not contain a scan plan")
-            plan = MapPlan(**plan_data)
-            values = np.load(folder / "values.npy", mmap_mode="r", allow_pickle=False)
+            known = {f.name for f in dataclasses.fields(MapPlan)}  # results of other versions
+            plan = MapPlan(**{k: v for k, v in plan_data.items() if k in known})
             spectra = np.load(folder / "spectra.npy", mmap_mode="r", allow_pickle=False)
             wavelengths = np.load(folder / "wavelengths.npy", mmap_mode="r", allow_pickle=False)
+            if (folder / "values.npy").exists():
+                values = np.load(folder / "values.npy", mmap_mode="r", allow_pickle=False)
+            else:  # scan was cut off before it could save: rebuild from the spectra written so far
+                values = _values_from_spectra(plan, spectra, wavelengths)
+                meta["status"] = "interrupted"
             if values.shape != plan.shape:
                 raise ValueError(f"values.npy shape {values.shape} does not match plan {plan.shape}")
             if (wavelengths.ndim != 1 or wavelengths.size == 0 or spectra.ndim != 4

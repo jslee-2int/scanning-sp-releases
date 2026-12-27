@@ -174,6 +174,10 @@ class MapData:
                                                  dtype=np.float32,
                                                  shape=shape + (len(self.wavelengths),))
         self.started = time.strftime("%Y-%m-%d %H:%M:%S")
+        # written up front so a scan that never finishes (crash, power loss, killed program)
+        # can still be reopened in the View tab, which rebuilds the values from spectra.npy
+        np.save(self.folder / "wavelengths.npy", self.wavelengths)
+        self._write_params("running")
 
     def record(self, iz: int, iy: int, ix: int, spectrum: np.ndarray, value: float,
                position: tuple[float, float, float]) -> None:
@@ -182,11 +186,8 @@ class MapData:
         self.spectra[iz, iy, ix] = spectrum
         self.done += 1
 
-    def save(self, status: str, extra: dict | None = None) -> Path:
+    def _write_params(self, status: str, extra: dict | None = None) -> None:
         p = self.plan
-        self.spectra.flush()
-        np.save(self.folder / "wavelengths.npy", self.wavelengths)
-        np.save(self.folder / "values.npy", self.values)
         meta = {"status": status, "started": self.started,
                 "finished": time.strftime("%Y-%m-%d %H:%M:%S"), "points_done": self.done,
                 "points_total": p.total, "shape_zyx": list(p.shape), "scan_order": "spiral",
@@ -194,6 +195,13 @@ class MapData:
                 "plan": asdict(p), **(extra or {})}
         (self.folder / "params.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False),
                                                  encoding="utf-8")
+
+    def save(self, status: str, extra: dict | None = None) -> Path:
+        p = self.plan
+        self.spectra.flush()
+        np.save(self.folder / "wavelengths.npy", self.wavelengths)
+        np.save(self.folder / "values.npy", self.values)
+        self._write_params(status, extra)
         # long format: one line per measured point
         lines = ["z_um,y_um,x_um,x_stage,y_stage,z_stage,intensity"]
         for iz, z in enumerate(p.zs):

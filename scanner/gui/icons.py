@@ -278,6 +278,18 @@ def activity_gap_icon() -> QIcon:
     return _activity_icon(draw)
 
 
+def activity_laser_icon() -> QIcon:
+    """Laser diode: a package with a beam leaving to the right."""
+    def draw(p, c):
+        p.setPen(_pen(c, 3.5))
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(QRectF(6, 20, 24, 24), 3, 3)
+        p.drawLine(QPointF(30, 32), QPointF(58, 32))
+        p.drawLine(QPointF(40, 22), QPointF(52, 28))
+        p.drawLine(QPointF(40, 42), QPointF(52, 36))
+    return _activity_icon(draw)
+
+
 def activity_stage_icon() -> QIcon:
     def draw(p, c):
         p.setPen(_pen(c, 3.5))

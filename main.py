@@ -71,6 +71,9 @@ def main():
     win.initialize_devices()  # blocks until the startup dialog closes
     win.show_with_saved_layout()
     holder["win"] = win
+    # any way the event loop ends (window close, app.quit(), update installer, logoff)
+    # releases the stage controller; idempotent, the window's closeEvent does it first
+    app.aboutToQuit.connect(win.stage_panel.shutdown)
     app.setQuitOnLastWindowClosed(True)
     win.check_stage_homed()
     win.check_for_updates()  # background; shows a dialog only when a new version exists

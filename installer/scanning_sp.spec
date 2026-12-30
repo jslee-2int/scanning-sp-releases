@@ -20,7 +20,8 @@ a = Analysis(
     pathex=[str(ROOT)],
     datas=[(str(ROOT / "scanner" / "gui" / "assets"), "scanner/gui/assets")],
     # pyqtgraph imports these via importlib (invisible to PyInstaller) and fails without them
-    hiddenimports=["usb.backend.libusb0", "PySide6.QtOpenGL", "PySide6.QtOpenGLWidgets"],
+    hiddenimports=["usb.backend.libusb0", "PySide6.QtOpenGL", "PySide6.QtOpenGLWidgets",
+                   "pyvisa.ctwrapper", "pyvisa.resources"],
     excludes=QT_EXCLUDES + ["tkinter", "unittest", "matplotlib", "PIL"],  # not pydoc: pyqtgraph needs it
     noarchive=False,
 )

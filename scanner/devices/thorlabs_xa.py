@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import time
 from ctypes import (POINTER, Structure, Union, byref, c_bool, c_char, c_char_p, c_double,
                     c_float, c_int16, c_int32, c_int64, c_longlong, c_uint, c_uint8,
                     c_uint16, c_uint32)
@@ -191,6 +192,20 @@ _PROTOTYPES = {
 }
 
 
+def log(msg: str) -> None:
+    """Append a timestamped line to %APPDATA%\\scaning_sp\\stage.log (connect / close trail, to
+    diagnose a controller that is not released). Never raises."""
+    try:
+        path = os.path.join(os.environ.get("APPDATA", "."), "scaning_sp", "stage.log")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if os.path.exists(path) and os.path.getsize(path) > 200_000:
+            os.replace(path, path + ".old")
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} pid={os.getpid()} {msg}\n")
+    except OSError:
+        pass
+
+
 class XaLibrary:
     """Process-wide wrapper around tlmc_xa_native.dll (Startup/Shutdown)."""
 
@@ -220,8 +235,10 @@ class XaLibrary:
 
     def shutdown(self) -> None:
         if self._started:
-            self._dll.TLMC_Shutdown()
+            t = time.monotonic()
+            code = self._dll.TLMC_Shutdown()
             self._started = False
+            log(f"TLMC_Shutdown -> {code} ({time.monotonic() - t:.2f}s)")
 
     def api_version(self) -> str:
         v = TLMC_ApiVersion()
@@ -252,7 +269,8 @@ class XaLibrary:
         return h.value
 
     def close(self, handle: int) -> None:
-        self._dll.TLMC_Close(handle)
+        code = self._dll.TLMC_Close(handle)
+        log(f"TLMC_Close({handle}) -> {code}")
 
     def get_channel(self, handle: int, channel: int) -> int:
         h = _H()
@@ -458,6 +476,7 @@ class XaController:
         self.lib = lib
         self.device = device
         self.handle = lib.open(device)
+        log(f"opened controller {device}")
         self.axes: list[XaAxis] = []
         if channel_serials is None:
             channel_serials = sorted(d.device for d in lib.list_devices() if d.parent == device)
@@ -480,8 +499,24 @@ class XaController:
                 pass
 
     def close(self) -> None:
+        """Release the controller: profiled stop of anything still moving, then close every
+        channel handle and the base handle (each step on its own, so one failure cannot leave
+        the others open)."""
+        log(f"close controller {self.device}")
+        for ax in self.axes:
+            try:
+                if ax.status().moving:
+                    ax.stop(False)
+            except Exception as e:
+                log(f"stop {ax.name} before close: {e}")
         for ax in self.axes:
             if ax.h != self.handle:
-                self.lib.close(ax.h)
+                try:
+                    self.lib.close(ax.h)
+                except Exception as e:
+                    log(f"close {ax.name}: {e}")
         self.axes.clear()
-        self.lib.close(self.handle)
+        try:
+            self.lib.close(self.handle)
+        except Exception as e:
+            log(f"close base: {e}")

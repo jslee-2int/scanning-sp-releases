@@ -21,10 +21,12 @@ from PySide6.QtWidgets import (QDoubleSpinBox, QFileDialog, QHeaderView, QHBoxLa
                                QToolButton, QVBoxLayout, QWidget)
 
 from scanner import APP_NAME, __version__, updater
+from scanner.devices import thorlabs_xa as xa
 from scanner.gui import icons, theme
 from scanner.gui.camera_panel import CameraPanel
 from scanner.gui.image_view import (TOOL_CIRCLE_3PT, TOOL_CIRCLE_DRAG, TOOL_SELECT, ImageView)
 from scanner.gui.gap_panel import GapPanel, GapView
+from scanner.gui.laser_panel import LaserPanel, LaserView
 from scanner.gui.mapping_panel import (MappingPanel, MappingResultViewer, MappingView,
                                        SpectrumFileViewer)
 from scanner.gui.spectrum_panel import SpectrumPanel
@@ -38,7 +40,7 @@ CAPTURE_DIR = (Path.home() / "Documents" / "ScanningSP" / "captures" if getattr(
 ICON_PATH = Path(__file__).resolve().parent / "assets" / "app.ico"
 # bump to discard saved layouts after layout changes
 LAYOUT_KEY = "workbench_v1"
-VIEW_CAMERA, VIEW_SPECTRUM, VIEW_MAPPING, VIEW_GAP = 0, 1, 2, 3
+VIEW_CAMERA, VIEW_SPECTRUM, VIEW_MAPPING, VIEW_GAP, VIEW_LASER = 0, 1, 2, 3, 4
 OUTPUT_LINES = 2000
 # default workbench sizes in px (tuned on a maximized 1920x1080 window)
 DEFAULT_SIDE_BAR, DEFAULT_STAGE, DEFAULT_PANEL = 280, 371, 198
@@ -203,6 +205,8 @@ class MainWindow(QMainWindow):
         self.gap_view = GapView()
         self.gap = GapPanel(self.stage_panel, self.spectrum_panel, self.gap_view, CAPTURE_DIR,
                             parent=self)
+        self.laser_view = LaserView()
+        self.laser = LaserPanel(self.laser_view, parent=self)
         self.saved_results_tabs = QTabWidget()
         self.saved_results_tabs.addTab(self.mapping_results.view, "Mapping")
         self.saved_results_tabs.addTab(self.spectrum_results.view, "Spectrum")
@@ -215,6 +219,7 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.scan_page, "Scanning")
         self.tabs.addTab(self.map_view, "Mapping")
         self.tabs.addTab(self.gap_view, "Gap")
+        self.tabs.addTab(self.laser_view, "Laser")
         self.tabs.addTab(self.saved_results_tabs, "View")
 
         # -- bottom panel: output log ---------------------------------------------------
@@ -256,6 +261,8 @@ class MainWindow(QMainWindow):
             Section(title, widget) for title, widget in self.mapping.sections]))
         self.side_bar.addWidget(SideBarView("Gap", [
             Section(title, widget) for title, widget in self.gap.sections]))
+        self.side_bar.addWidget(SideBarView("Laser", [
+            Section(title, widget) for title, widget in self.laser.sections]))
         self.side_bar.addWidget(SideBarView("View", [
             Section("Saved mapping", self.mapping_results.controls),
             Section("Spectrum file", self.spectrum_results.controls)]))
@@ -292,7 +299,7 @@ class MainWindow(QMainWindow):
 
         self.camera_panel.frame_ready.connect(self.view.set_frame)
         for panel in (self.camera_panel, self.stage_panel, self.spectrum_panel, self.mapping,
-                      self.gap):
+                      self.gap, self.laser):
             panel.message.connect(self.show_message)
         # STOP ALL also ends a running scan, without driving the stage back to the origin
         self.stage_panel.stop_all_pressed.connect(lambda: (self.mapping.stop(emergency=True),
@@ -337,7 +344,9 @@ class MainWindow(QMainWindow):
             button(icons.activity_mapping_icon(), "Mapping (Ctrl+Shift+3)",
                    lambda: self.activate_view(VIEW_MAPPING, toggle=True)),
             button(icons.activity_gap_icon(), "Gap (Ctrl+Shift+4)",
-                   lambda: self.activate_view(VIEW_GAP, toggle=True))]
+                   lambda: self.activate_view(VIEW_GAP, toggle=True)),
+            button(icons.activity_laser_icon(), "Laser (Ctrl+Shift+5)",
+                   lambda: self.activate_view(VIEW_LASER, toggle=True))]
         self.stage_button = button(icons.activity_stage_icon(), "Stage (Ctrl+Alt+B)",
                                    lambda on: self.set_secondary_visible(on))
         lay.addStretch(1)
@@ -352,13 +361,24 @@ class MainWindow(QMainWindow):
         for key, text, slot in (
                 ("camera", "Camera", lambda: self.activate_view(VIEW_CAMERA)),
                 ("stage", "Stage", lambda: self.set_secondary_visible(True)),
-                ("spectrometer", "Spectrometer", lambda: self.activate_view(VIEW_SPECTRUM))):
+                ("spectrometer", "Spectrometer", lambda: self.activate_view(VIEW_SPECTRUM)),
+                ("laser", "Laser", lambda: self.activate_view(VIEW_LASER))):
             b = QToolButton()
             b.setAutoRaise(True)
             b.clicked.connect(slot)
             b.setProperty("label", text)
             sb.addWidget(b)
             self.device_items[key] = b
+        # Messages go in their own label next to the device items: QStatusBar.showMessage() draws
+        # over the device buttons instead of hiding them once their text changes.
+        self.msg_label = QLabel()
+        self.msg_label.setContentsMargins(12, 0, 0, 0)
+        self.msg_label.setMinimumWidth(0)
+        self.msg_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        sb.addWidget(self.msg_label, 1)
+        self.msg_timer = QTimer(self)
+        self.msg_timer.setSingleShot(True)
+        self.msg_timer.timeout.connect(self.msg_label.clear)
         self.coord_label = QLabel()
         sb.addPermanentWidget(self.coord_label)
         sb.addPermanentWidget(QLabel(f"v{__version__}"))
@@ -380,6 +400,7 @@ class MainWindow(QMainWindow):
                 ("Spectrometer", "Ctrl+Shift+2", lambda: self.activate_view(VIEW_SPECTRUM)),
                 ("Mapping", "Ctrl+Shift+3", lambda: self.activate_view(VIEW_MAPPING)),
                 ("Gap", "Ctrl+Shift+4", lambda: self.activate_view(VIEW_GAP)),
+                ("Laser", "Ctrl+Shift+5", lambda: self.activate_view(VIEW_LASER)),
                 (None, None, None),
                 ("기본 사이드바 표시/숨기기", "Ctrl+B",
                  lambda: self.set_side_bar_visible(self.side_bar.isHidden())),
@@ -399,7 +420,8 @@ class MainWindow(QMainWindow):
             view_icon = {"Camera": icons.activity_camera_icon,
                          "Spectrometer": icons.activity_spectrum_icon,
                          "Mapping": icons.activity_mapping_icon,
-                         "Gap": icons.activity_gap_icon}.get(text)
+                         "Gap": icons.activity_gap_icon,
+                         "Laser": icons.activity_laser_icon}.get(text)
             if view_icon:
                 act.setIcon(view_icon())
 
@@ -451,7 +473,8 @@ class MainWindow(QMainWindow):
     def _update_device_status(self) -> None:
         state = {"camera": self.camera_panel.camera.is_open,
                  "stage": self.stage_panel.controller is not None,
-                 "spectrometer": self.spectrum_panel.spec.is_open}
+                 "spectrometer": self.spectrum_panel.spec.is_open,
+                 "laser": self.laser.connected}
         for key, b in self.device_items.items():
             on = state[key]
             b.setText(f"{'●' if on else '○'} {b.property('label')}")
@@ -461,6 +484,7 @@ class MainWindow(QMainWindow):
         """Find and connect the camera and stage, showing progress in a dialog.
         Connecting the stage only opens the channels; it never moves the stage."""
         cam, stage, spec = self.camera_panel, self.stage_panel, self.spectrum_panel
+        laser = self.laser
         steps = [
             ("카메라 검색", lambda: cam.scan() > 0),
             ("카메라 연결 및 영상 시작",
@@ -470,16 +494,17 @@ class MainWindow(QMainWindow):
             ("스테이지 연결 (uMC3)",
              lambda: stage.connect_stage(interactive=False) if stage.device_combo.count() else None),
             ("분광기 연결 (Wasatch / ENLIGHTEN)", lambda: spec.open_spectrometer(interactive=False)),
+            ("레이저 드라이버 연결 (CLD1015)", laser.startup_connect),
         ]
         # no parent: this runs before the main window is shown, so the dialog needs its own
         # taskbar entry and screen-centered placement
         dlg = StartupDialog(steps)
-        for panel in (cam, stage, spec):
+        for panel in (cam, stage, spec, laser):
             panel.message.connect(dlg.log)
         try:
             return dlg.run()
         finally:
-            for panel in (cam, stage, spec):
+            for panel in (cam, stage, spec, laser):
                 panel.message.disconnect(dlg.log)
             self._update_device_status()
 
@@ -622,7 +647,8 @@ class MainWindow(QMainWindow):
                           f"업데이트: <a href='{updater.RELEASES_PAGE}'>{updater.RELEASES_PAGE}</a>")
 
     def show_message(self, text: str) -> None:
-        self.statusBar().showMessage(text, 8000)
+        self.msg_label.setText(text.replace("\n", " "))
+        self.msg_timer.start(8000)
         self.output.appendPlainText(f"[{time.strftime('%H:%M:%S')}] {text}")
 
     def _update_circle_table(self) -> None:
@@ -730,15 +756,22 @@ class MainWindow(QMainWindow):
         settings.setValue("tab", self.tabs.currentIndex())
         settings.endGroup()
         self._device_timer.stop()
-        # Always release every device, even if an earlier panel fails while stopping.
+        # Always release every device, even if an earlier panel fails while stopping. The
+        # stage goes right after the scans stop: a controller that is still open when the
+        # process ends (or when a slow camera / spectrometer close hangs) is not found by the
+        # next start.
         for name, shutdown in (
+                ("laser", self.laser.shutdown),       # LD output off first
                 ("mapping", self.mapping.shutdown),
                 ("gap", self.gap.shutdown),
+                ("stage", self.stage_panel.shutdown),
                 ("camera", self.camera_panel.shutdown),
-                ("spectrometer", self.spectrum_panel.shutdown),
-                ("stage", self.stage_panel.shutdown)):
+                ("spectrometer", self.spectrum_panel.shutdown)):
+            t = time.monotonic()
             try:
                 shutdown()
+                xa.log(f"shutdown {name} ok ({time.monotonic() - t:.2f}s)")
             except Exception as exc:
+                xa.log(f"shutdown {name} ERROR {exc!r}")
                 self.output.appendPlainText(f"{name} shutdown error: {exc}")
         super().closeEvent(event)

@@ -6,3 +6,5 @@ pyqtgraph>=0.13
 # SDKs it doesn't need here):  pip install --no-deps wasatch==2.5.1
 pyusb>=1.2
 crcmod>=1.7
+# Thorlabs CLD1015 laser driver (USBTMC): needs a VISA runtime (NI-VISA or the Thorlabs driver)
+pyvisa>=1.14
